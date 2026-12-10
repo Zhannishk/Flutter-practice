@@ -1,0 +1,10 @@
+.dart_tool/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.iml
+
+# Release signing - never commit these (R40)
+android/key.properties
+*.jks
+*.keystore
