@@ -1,111 +1,68 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
-import 'package:travel_planner/features/auth/auth_repository.dart';
-import 'package:travel_planner/features/auth/login_screen.dart';
-import 'package:travel_planner/features/catalogue/repositories/country_repository.dart';
-import 'package:travel_planner/features/catalogue/screens/catalogue_screen.dart';
-import 'package:travel_planner/features/trips/repositories/trip_repository.dart';
-import 'package:travel_planner/features/trips/screens/trips_screen.dart';
-import 'package:travel_planner/features/trips/state/trips_notifier.dart';
+import 'package:provider/provider.dart';
 
-class TravelPlannerApp extends StatefulWidget {
-  const TravelPlannerApp({
-    super.key,
-    required this.initiallySignedIn,
-    required this.auth,
-    required this.countries,
-    required this.tripRepository,
-  });
+import 'core/ui/routes.dart';
+import 'features/account/screens/about_screen.dart';
+import 'features/account/screens/login_screen.dart';
+import 'features/account/screens/settings_screen.dart';
+import 'features/account/state/settings_notifier.dart';
+import 'features/catalogue/models/product.dart';
+import 'features/catalogue/screens/catalogue_screen.dart';
+import 'features/catalogue/screens/product_detail_screen.dart';
+import 'features/wishlist/models/wish.dart';
+import 'features/wishlist/screens/wish_form_args.dart';
+import 'features/wishlist/screens/wish_form_screen.dart';
+import 'features/wishlist/screens/wishlist_screen.dart';
 
-  final bool initiallySignedIn;
-  final AuthRepository auth;
-  final CountryRepository countries;
-  final TripRepository tripRepository;
+/// Seven screens behind one MaterialApp.
+class App extends StatelessWidget {
+  const App({super.key, required this.signedIn});
 
-  @override
-  State<TravelPlannerApp> createState() => _TravelPlannerAppState();
-}
+  /// Read from secure storage in main(): R28 — the first screen depends
+  /// on the stored token (login vs. catalogue).
+  final bool signedIn;
 
-class _TravelPlannerAppState extends State<TravelPlannerApp> {
-  late bool _signedIn = widget.initiallySignedIn;
-  late final TripsNotifier _trips = TripsNotifier(widget.tripRepository);
+  static const _seed = Color(0xFFC2185B);
 
-  @override
-  void dispose() {
-    _trips.dispose();
-    super.dispose();
+  /// R28: named routes, constants from Routes. Arguments are typed here.
+  static Route<dynamic> onGenerateRoute(RouteSettings settings) {
+    final args = settings.arguments;
+    return switch (settings.name) {
+      Routes.catalogue => _page(settings, const CatalogueScreen()),
+      Routes.product when args is Product =>
+        _page(settings, ProductDetailScreen(product: args)),
+      Routes.wishlist => _page(settings, const WishlistScreen()),
+      // The form returns a Wish → the route must be MaterialPageRoute<Wish>,
+      // otherwise pushNamed<Wish> fails its cast.
+      Routes.wishForm when args is WishFormArgs => MaterialPageRoute<Wish>(
+          settings: settings, builder: (_) => WishFormScreen(args: args)),
+      Routes.settings => _page(settings, const SettingsScreen()),
+      Routes.about => _page(settings, const AboutScreen()),
+      _ => _page(settings, const LoginScreen()),
+    };
   }
 
-  Future<void> _signOut() async {
-    await widget.auth.signOut();
-    if (!mounted) return;
-    setState(() => _signedIn = false);
-  }
+  static MaterialPageRoute<void> _page(RouteSettings settings, Widget screen) =>
+      MaterialPageRoute<void>(settings: settings, builder: (_) => screen);
 
   @override
   Widget build(BuildContext context) {
+    // select: the whole app rebuilds only when the theme flag flips
+    final dark = context.select<SettingsNotifier, bool>((s) => s.dark);
     return MaterialApp(
-      title: 'Travel planner',
-      theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
-      home: _signedIn
-          ? HomeShell(countries: widget.countries, trips: _trips, onSignOut: _signOut)
-          : LoginScreen(
-              auth: widget.auth,
-              onSignedIn: () => setState(() => _signedIn = true),
-            ),
-    );
-  }
-}
-
-/// The two tabs behind the login: the catalogue and the user's own trips.
-class HomeShell extends StatefulWidget {
-  const HomeShell({
-    super.key,
-    required this.countries,
-    required this.trips,
-    required this.onSignOut,
-  });
-
-  final CountryRepository countries;
-  final TripsNotifier trips;
-  final Future<void> Function() onSignOut;
-
-  @override
-  State<HomeShell> createState() => _HomeShellState();
-}
-
-class _HomeShellState extends State<HomeShell> {
-  int _index = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(widget.trips.load());
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      body: IndexedStack(
-        index: _index,
-        children: [
-          CatalogueScreen(
-            repository: widget.countries,
-            trips: widget.trips,
-            onSignOut: widget.onSignOut,
-          ),
-          TripsScreen(trips: widget.trips),
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: (index) => setState(() => _index = index),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.public), label: 'Catalogue'),
-          NavigationDestination(icon: Icon(Icons.flight), label: 'My trips'),
-        ],
-      ),
+      title: 'Wishly',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(useMaterial3: true, colorSchemeSeed: _seed),
+      darkTheme: ThemeData(
+          useMaterial3: true,
+          colorSchemeSeed: _seed,
+          brightness: Brightness.dark),
+      themeMode: dark ? ThemeMode.dark : ThemeMode.light,
+      initialRoute: signedIn ? Routes.catalogue : Routes.login,
+      // exactly ONE initial route (the default would also push '/')
+      onGenerateInitialRoutes: (name) =>
+          [onGenerateRoute(RouteSettings(name: name))],
+      onGenerateRoute: onGenerateRoute,
     );
   }
 }

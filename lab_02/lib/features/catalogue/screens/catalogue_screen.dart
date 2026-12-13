@@ -1,127 +1,126 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:travel_planner/features/catalogue/models/country.dart';
-import 'package:travel_planner/features/catalogue/repositories/country_repository.dart';
-import 'package:travel_planner/features/catalogue/screens/country_detail_screen.dart';
-import 'package:travel_planner/features/catalogue/state/catalogue_notifier.dart';
-import 'package:travel_planner/features/trips/state/trips_notifier.dart';
-import 'package:travel_planner/shared/widgets/list_state_view.dart';
+import 'package:provider/provider.dart';
 
+import '../../../core/ui/empty_view.dart';
+import '../../../core/ui/list_state_view.dart';
+import '../../../core/ui/routes.dart';
+import '../../../core/ui/stale_banner.dart';
+import '../../wishlist/state/wishlist_notifier.dart';
+import '../../wishlist/widgets/wishlist_badge_button.dart';
+import '../models/product.dart';
+import '../state/catalogue_notifier.dart';
+import '../widgets/category_chips.dart';
+import '../widgets/product_grid.dart';
+import '../widgets/search_field.dart';
+
+/// Screen 2 — the catalogue (home after sign-in).
 class CatalogueScreen extends StatefulWidget {
-  const CatalogueScreen({
-    super.key,
-    required this.repository,
-    required this.trips,
-    required this.onSignOut,
-  });
-
-  final CountryRepository repository;
-  final TripsNotifier trips;
-  final Future<void> Function() onSignOut;
+  const CatalogueScreen({super.key});
 
   @override
   State<CatalogueScreen> createState() => _CatalogueScreenState();
 }
 
 class _CatalogueScreenState extends State<CatalogueScreen> {
-  late final CatalogueNotifier _catalogue = CatalogueNotifier(widget.repository);
+  static const _debounce = Duration(milliseconds: 500);
+
   final _search = TextEditingController();
+  Timer? _timer;
 
   @override
   void initState() {
     super.initState();
-    unawaited(_catalogue.load(''));
+    // After the first frame: load() calls notifyListeners() at once, and
+    // notifying while the tree is still being built is not allowed.
+    // read (not watch) — this is not build.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final catalogue = context.read<CatalogueNotifier>();
+      if (catalogue.items.isEmpty) unawaited(catalogue.load());
+      unawaited(context.read<WishlistNotifier>().load());
+    });
   }
 
   @override
   void dispose() {
+    _timer?.cancel();
     _search.dispose();
-    _catalogue.dispose();
     super.dispose();
   }
 
-  void _run(String query) => unawaited(_catalogue.load(query));
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Catalogue'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.logout),
-            tooltip: 'Sign out',
-            onPressed: () => unawaited(widget.onSignOut()),
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: TextField(
-              controller: _search,
-              textInputAction: TextInputAction.search,
-              decoration: const InputDecoration(
-                prefixIcon: Icon(Icons.search),
-                hintText: 'Search countries',
-                border: OutlineInputBorder(),
-              ),
-              onSubmitted: _run,
-              onTapOutside: (_) => FocusScope.of(context).unfocus(),
-            ),
-          ),
-          Expanded(
-            child: ListenableBuilder(
-              listenable: _catalogue,
-              builder: (context, _) => RefreshIndicator(
-                onRefresh: () => _catalogue.load(_search.text),
-                child: ListStateView<Country>(
-                  state: _catalogue.state,
-                  onRetry: () => _run(_search.text),
-                  emptyMessage: 'No country matches that search.',
-                  loadedBuilder: (context, items) => ListView.separated(
-                    itemCount: items.length,
-                    separatorBuilder: (context, index) => const Divider(height: 1),
-                    itemBuilder: (context, index) =>
-                        _CountryTile(country: items[index], trips: widget.trips),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
+  /// R22: one request 500 ms after the user stops typing, not one per letter.
+  void _onChanged(String text) {
+    _timer?.cancel();
+    _timer = Timer(_debounce, () => _submit(text));
   }
-}
 
-class _CountryTile extends StatelessWidget {
-  const _CountryTile({required this.country, required this.trips});
+  void _submit(String text) {
+    _timer?.cancel();
+    unawaited(context.read<CatalogueNotifier>().search(text));
+  }
 
-  final Country country;
-  final TripsNotifier trips;
+  void _clear() {
+    _search.clear();
+    _submit('');
+  }
+
+  void _open(Product product) =>
+      Navigator.pushNamed(context, Routes.product, arguments: product);
 
   @override
   Widget build(BuildContext context) {
-    return ListTile(
-      leading: Image.network(
-        country.flag.pngUrl,
-        width: 40,
-        errorBuilder: (context, error, stackTrace) => const Icon(Icons.flag_outlined),
-      ),
-      title: Text(country.name),
-      subtitle: Text(
-        '${country.capital ?? 'no capital'} · ${country.region} · ${country.populationLabel}',
-      ),
-      onTap: () => unawaited(
-        Navigator.of(context).push(
-          MaterialPageRoute<void>(
-            builder: (_) => CountryDetailScreen(country: country, trips: trips),
+    final model = context.watch<CatalogueNotifier>();
+    final retry = model.loading ? null : model.load;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Wishly'), actions: [
+        const WishlistBadgeButton(),
+        IconButton(
+          tooltip: 'Settings',
+          icon: const Icon(Icons.settings_outlined),
+          onPressed: () => Navigator.pushNamed(context, Routes.settings),
+        ),
+      ]),
+      body: Column(children: [
+        SearchField(
+          controller: _search,
+          onChanged: _onChanged,
+          onSubmitted: _submit,
+          onClear: _clear,
+        ),
+        CategoryChips(
+          selected: model.query.isEmpty ? model.category : null,
+          onSelected: (slug) {
+            _search.clear();
+            unawaited(context.read<CatalogueNotifier>().setCategory(slug));
+          },
+        ),
+        if (model.fromCache) StaleBanner(savedAt: model.savedAt, onRetry: retry),
+        Expanded(
+          child: ListStateView(
+            loading: model.loading,
+            error: model.error,
+            isEmpty: model.items.isEmpty,
+            onRetry: retry,
+            empty: EmptyView(
+              icon: Icons.search_off,
+              message: model.query.isEmpty
+                  ? 'No products in this category yet.'
+                  : 'Nothing found for “${model.query}”.',
+              actionLabel: 'Show all products',
+              onAction: () {
+                _search.clear();
+                unawaited(context.read<CatalogueNotifier>().setCategory(null));
+              },
+            ),
+            child: RefreshIndicator(
+              onRefresh: model.load,
+              child: ProductGrid(items: model.items, onOpen: _open),
+            ),
           ),
         ),
-      ),
+      ]),
     );
   }
 }

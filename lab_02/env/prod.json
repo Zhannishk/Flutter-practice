@@ -1,6 +1,4 @@
 {
   "ENV": "prod",
-  "COLLECTION_HOST": "REPLACE-WITH-YOUR-MOCK-HOST.mockapi.io",
-  "CATALOGUE_HOST": "restcountries.com",
-  "USE_FAKES": "false"
+  "MOCK_HOST": "REPLACE_ME.mockapi.io"
 }

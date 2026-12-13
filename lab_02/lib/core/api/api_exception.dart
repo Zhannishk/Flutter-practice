@@ -1,44 +1,63 @@
-/// Every failure the data layer reports. Screens switch on it with no default branch (R6).
-/// All subclasses live in this file because a sealed class only allows subclasses in its own library.
+/// R6: every failure the app can show. `sealed` → a `switch` over it must
+/// list every subclass, so adding a new one (e.g. 429) breaks the build in
+/// every screen until it is handled. No `default:` anywhere.
 sealed class ApiException implements Exception {
-  const ApiException(this.message);
+  const ApiException();
+}
 
-  final String message;
+/// No network, DNS failure, or no answer within the timeout.
+class NoConnectionException extends ApiException {
+  const NoConnectionException();
 
   @override
-  String toString() => '$runtimeType: $message';
+  String toString() => 'NoConnectionException';
 }
 
-/// No network, DNS failure, or the request timed out.
-final class NoConnectionException extends ApiException {
-  const NoConnectionException([super.message = 'No connection to the server']);
+/// 401: the token is missing, wrong or expired.
+class UnauthorizedException extends ApiException {
+  const UnauthorizedException();
+
+  @override
+  String toString() => 'UnauthorizedException';
 }
 
-/// 401: the token is missing, expired or rejected.
-final class UnauthorizedException extends ApiException {
-  const UnauthorizedException([super.message = 'Please sign in again']);
+/// 404: the resource does not exist (any more).
+class NotFoundException extends ApiException {
+  const NotFoundException();
+
+  @override
+  String toString() => 'NotFoundException';
 }
 
-/// 404: the resource does not exist.
-final class NotFoundException extends ApiException {
-  const NotFoundException([super.message = 'Not found']);
-}
+/// Any other 4xx: the server refused the request (e.g. 400 bad login).
+/// [message] is the server's own text when it sends one.
+class RequestException extends ApiException {
+  const RequestException(this.status, [this.message]);
 
-/// Any other 4xx: the request itself was wrong.
-final class RequestRejectedException extends ApiException {
-  const RequestRejectedException(this.statusCode, [super.message = 'The server rejected the request']);
+  final int status;
+  final String? message;
 
-  final int statusCode;
+  @override
+  String toString() => 'RequestException($status, ${message ?? ''})';
 }
 
 /// 5xx: the server failed.
-final class ServerException extends ApiException {
-  const ServerException(this.statusCode, [super.message = 'The server failed. Try again in a moment.']);
+class ServerException extends ApiException {
+  const ServerException(this.status);
 
-  final int statusCode;
+  final int status;
+
+  @override
+  String toString() => 'ServerException($status)';
 }
 
-/// The body was not JSON, had the wrong shape, or had an unexpected status for the call.
-final class BadResponseException extends ApiException {
-  const BadResponseException(super.message);
+/// The server answered, but not with what the contract promised:
+/// invalid JSON, a wrong type in a field, an unexpected status.
+class BadResponseException extends ApiException {
+  const BadResponseException([this.detail]);
+
+  final String? detail;
+
+  @override
+  String toString() => 'BadResponseException(${detail ?? ''})';
 }

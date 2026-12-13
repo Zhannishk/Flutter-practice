@@ -1,15 +1,13 @@
 # Changelog
 
-All notable changes to this project. Each entry matches one GitHub Release (R4, R44).
+## 1.0.1+2 — 2026-12-13
+- Stale banner shows how old the cached catalogue is ("saved 2 h ago").
+- A double tap on Save sends one request; Save shows a spinner.
+- About screen shows both API hosts.
 
-## 1.0.0 - TBD (first release, not yet tagged)
-
-- Catalogue from restcountries.com with search, four list states and a detail screen.
-- Trips on the team's CRUD mock: create, read, update, delete with a confirm step.
-- ApiClient with a sealed ApiException, 10-second timeout, bearer token from secure storage.
-- Login screen with validation; token kept in flutter_secure_storage.
-- Item form with validators, date pickers, a dropdown, and a discard prompt.
-
-## 1.0.1 - TBD
-
-- Placeholder. Describe the change that makes this a patch release (R39, R44).
+## 1.0.0+1 — 2026-12-12
+- Catalogue from dummyjson.com: search, category filter, pull to refresh, grid from 600 px.
+- Product detail with dimensions, reviews (mailto) and a link to the product.
+- Wishlist on MockAPI.io: create, edit, delete with confirmation.
+- Sign-in with a real JWT, token in secure storage, settings, profile photo.
+- Offline cache of the catalogue, release signing, adaptive icon and splash.

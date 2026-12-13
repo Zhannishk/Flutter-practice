@@ -1,7 +1,8 @@
-/// Where the signed-in token lives. Only the auth repository writes it,
-/// and only ApiClient reads it (R9). Screens and repositories never see it.
+/// The contract for "where the token lives" (R29).
+/// Real: SecureStore (Keychain / Keystore). Tests: an in-memory fake.
+/// Only ApiClient talks to it — no repository and no screen ever sees the token (R9).
 abstract interface class TokenStore {
-  Future<String?> read();
-  Future<void> write(String token);
+  Future<void> saveToken(String token);
+  Future<String?> readToken();
   Future<void> clear();
 }

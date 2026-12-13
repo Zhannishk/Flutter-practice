@@ -3,90 +3,186 @@ import 'dart:convert';
 import 'dart:developer' as developer;
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:travel_planner/core/api/api_exception.dart';
-import 'package:travel_planner/core/api/api_response.dart';
-import 'package:travel_planner/core/storage/token_store.dart';
 
-/// The one place that talks HTTP (R5, R9, R11).
-/// Repositories depend on this class; nothing else in lib/ imports package:http.
+import '../storage/token_store.dart';
+import 'api_exception.dart';
+
+enum _Method { get, post, put, delete }
+
+/// R5: the only class that talks HTTP. One instance per host
+/// (dummyjson.com for the catalogue, MockAPI for the wishlist).
+///
+/// _send   → timeout + SocketException/TimeoutException → NoConnectionException
+/// _check  → 401 / 404 / other 4xx / 5xx → the sealed ApiException family
+/// _decode → FormatException → BadResponseException
 class ApiClient {
-  ApiClient({
+  /// [client] is injectable: the app passes null (a real http.Client),
+  /// tests pass a MockClient from package:http/testing.
+  ApiClient(
+    http.Client? client, {
     required this.host,
-    required TokenStore tokens,
-    http.Client? httpClient,
-    this.timeout = const Duration(seconds: 10),
-  })  : _tokens = tokens,
-        _http = httpClient ?? http.Client();
+    TokenStore? store,
+    this.timeout = defaultTimeout,
+  })  : _client = client ?? http.Client(),
+        _store = store;
 
+  /// THE one place where the timeout lives (defence task 3).
+  static const defaultTimeout = Duration(seconds: 10);
+
+  final http.Client _client;
+  final TokenStore? _store;
   final String host;
   final Duration timeout;
-  final TokenStore _tokens;
-  final http.Client _http;
 
-  /// Sends one request over https. Throws an [ApiException] subclass for every failure.
-  Future<ApiResponse> send(
-    String method,
+  // ---------------------------------------------------------------- public
+
+  Future<Object?> get(String path, {Map<String, String>? query}) async {
+    final response = await _send(_Method.get, path, query: query);
+    _check(response, expected: const {200});
+    return _decode(response);
+  }
+
+  Future<Object?> post(
+    String path,
+    Map<String, Object?> body, {
+    Set<int> expected = const {201},
+  }) async {
+    final response = await _send(_Method.post, path, body: body);
+    _check(response, expected: expected);
+    return _decode(response);
+  }
+
+  Future<Object?> put(String path, Map<String, Object?> body) async {
+    final response = await _send(_Method.put, path, body: body);
+    _check(response, expected: const {200});
+    return _decode(response);
+  }
+
+  Future<void> delete(String path) async {
+    final response = await _send(_Method.delete, path);
+    _check(response, expected: const {200, 204});
+  }
+
+  /// R9: signs in and keeps the token to itself. The caller gets the rest
+  /// of the server's answer (name, avatar…) with the token keys removed.
+  Future<Map<String, Object?>> signIn(
+    String path,
+    Map<String, Object?> credentials,
+  ) async {
+    final json = await post(path, credentials, expected: const {200});
+    if (json is! Map<String, Object?>) {
+      throw const BadResponseException('login: expected an object');
+    }
+    final token = json['accessToken'] ?? json['token'];
+    if (token is! String || token.isEmpty) {
+      throw const BadResponseException('login: no accessToken in the answer');
+    }
+    await _store?.saveToken(token);
+    return {
+      for (final entry in json.entries)
+        if (!const {'accessToken', 'refreshToken', 'token'}
+            .contains(entry.key))
+          entry.key: entry.value,
+    };
+  }
+
+  /// Sign out: the token is deleted from secure storage.
+  Future<void> signOut() async {
+    await _store?.clear();
+  }
+
+  void close() => _client.close();
+
+  // --------------------------------------------------------------- private
+
+  Uri _uri(String path, Map<String, String>? query) =>
+      Uri.https(host, path, (query == null || query.isEmpty) ? null : query);
+
+  Future<Map<String, String>> _headers({required bool json}) async {
+    final token = await _store?.readToken();
+    return {
+      'Accept': 'application/json',
+      if (json) 'Content-Type': 'application/json',
+      if (token != null) 'Authorization': 'Bearer $token',
+    };
+  }
+
+  Future<http.Response> _send(
+    _Method method,
     String path, {
     Map<String, String>? query,
-    Object? body,
-    bool authorized = false,
+    Map<String, Object?>? body,
   }) async {
-    final uri = Uri.https(host, path, query);
-    final request = http.Request(method, uri)..headers['Accept'] = 'application/json';
-    if (body != null) {
-      request.headers['Content-Type'] = 'application/json; charset=utf-8';
-      request.body = jsonEncode(body);
-    }
-    if (authorized) {
-      final token = await _tokens.read();
-      if (token != null) request.headers['Authorization'] = 'Bearer $token';
-    }
-
-    final stopwatch = Stopwatch()..start();
-    final response = await _dispatch(request);
-    // Debug builds only. The token is never logged (R11).
-    assert(() {
-      developer.log(
-        '$method $path -> ${response.statusCode} in ${stopwatch.elapsedMilliseconds} ms',
-        name: 'api',
-      );
-      return true;
-    }());
-
-    _check(response.statusCode, path);
-    return ApiResponse(response.statusCode, _decode(response.bodyBytes, path));
-  }
-
-  void close() => _http.close();
-
-  Future<http.Response> _dispatch(http.Request request) async {
+    final uri = _uri(path, query);
+    final headers = await _headers(json: body != null);
+    final watch = Stopwatch()..start();
+    final verb = method.name.toUpperCase();
     try {
-      final streamed = await _http.send(request).timeout(timeout);
-      return await http.Response.fromStream(streamed).timeout(timeout);
-    } on SocketException catch (e) {
-      throw NoConnectionException(e.message);
+      final Future<http.Response> call = switch (method) {
+        _Method.get => _client.get(uri, headers: headers),
+        _Method.post =>
+          _client.post(uri, headers: headers, body: jsonEncode(body)),
+        _Method.put =>
+          _client.put(uri, headers: headers, body: jsonEncode(body)),
+        _Method.delete => _client.delete(uri, headers: headers),
+      };
+      final response = await call.timeout(timeout);
+      _log(verb, uri.path, '${response.statusCode}', watch);
+      return response;
+    } on SocketException {
+      _log(verb, uri.path, 'offline', watch);
+      throw const NoConnectionException();
     } on TimeoutException {
-      throw const NoConnectionException('The server took too long to answer');
-    } on http.ClientException catch (e) {
-      throw NoConnectionException(e.message);
+      _log(verb, uri.path, 'timeout', watch);
+      throw const NoConnectionException();
+    } on http.ClientException {
+      _log(verb, uri.path, 'offline', watch);
+      throw const NoConnectionException();
     }
   }
 
-  void _check(int status, String path) {
-    if (status >= 200 && status < 300) return;
-    if (status == 401) throw const UnauthorizedException();
-    if (status == 404) throw NotFoundException('$path was not found');
-    if (status >= 500) throw ServerException(status);
-    throw RequestRejectedException(status, 'Request rejected ($status) for $path');
+  /// R11: method, path, status and time — only in debug, never the token,
+  /// never the headers. In release kDebugMode is a const false and the
+  /// compiler removes the call.
+  void _log(String method, String path, String status, Stopwatch watch) {
+    if (!kDebugMode) return;
+    developer.log(
+      '$method $path → $status (${watch.elapsedMilliseconds} ms)',
+      name: 'api',
+    );
   }
 
-  Object? _decode(List<int> bytes, String path) {
-    if (bytes.isEmpty) return null;
+  void _check(http.Response response, {required Set<int> expected}) {
+    final status = response.statusCode;
+    if (expected.contains(status)) return;
+    if (status == 401) throw const UnauthorizedException();
+    if (status == 404) throw const NotFoundException();
+    if (status >= 500) throw ServerException(status);
+    if (status >= 400) throw RequestException(status, _serverMessage(response));
+    throw BadResponseException('expected $expected, got $status');
+  }
+
+  /// dummyjson answers errors with {"message": "..."}.
+  String? _serverMessage(http.Response response) {
     try {
-      return jsonDecode(utf8.decode(bytes));
+      final json = jsonDecode(utf8.decode(response.bodyBytes));
+      if (json is Map && json['message'] is String) {
+        return json['message'] as String;
+      }
+      return null;
     } on FormatException {
-      throw BadResponseException('$path returned something that is not JSON');
+      return null;
+    }
+  }
+
+  Object? _decode(http.Response response) {
+    if (response.bodyBytes.isEmpty) return null;
+    try {
+      return jsonDecode(utf8.decode(response.bodyBytes));
+    } on FormatException catch (e) {
+      throw BadResponseException('invalid JSON: ${e.message}');
     }
   }
 }

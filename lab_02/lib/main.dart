@@ -1,45 +1,63 @@
-import 'package:flutter/widgets.dart';
-import 'package:travel_planner/app.dart';
-import 'package:travel_planner/core/api/api_client.dart';
-import 'package:travel_planner/core/env.dart';
-import 'package:travel_planner/core/storage/in_memory_token_store.dart';
-import 'package:travel_planner/core/storage/secure_token_store.dart';
-import 'package:travel_planner/core/storage/token_store.dart';
-import 'package:travel_planner/features/auth/auth_repository.dart';
-import 'package:travel_planner/features/auth/fake_auth_repository.dart';
-import 'package:travel_planner/features/catalogue/repositories/country_repository.dart';
-import 'package:travel_planner/features/catalogue/repositories/fake_country_repository.dart';
-import 'package:travel_planner/features/catalogue/repositories/http_country_repository.dart';
-import 'package:travel_planner/features/trips/repositories/fake_trip_repository.dart';
-import 'package:travel_planner/features/trips/repositories/http_trip_repository.dart';
-import 'package:travel_planner/features/trips/repositories/trip_repository.dart';
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-/// The composition root (R19): the only file that chooses real or fake implementations.
+import 'app.dart';
+import 'core/api/api_client.dart';
+import 'core/env.dart';
+import 'core/storage/secure_store.dart';
+import 'features/account/data/auth_repository.dart';
+import 'features/account/data/fake_auth_repository.dart';
+import 'features/account/data/http_auth_repository.dart';
+import 'features/account/state/auth_notifier.dart';
+import 'features/account/state/settings_notifier.dart';
+import 'features/catalogue/data/fake_product_repository.dart';
+import 'features/catalogue/data/http_product_repository.dart';
+import 'features/catalogue/data/product_cache.dart';
+import 'features/catalogue/data/product_repository.dart';
+import 'features/catalogue/state/catalogue_notifier.dart';
+import 'features/wishlist/data/fake_wish_repository.dart';
+import 'features/wishlist/data/http_wish_repository.dart';
+import 'features/wishlist/data/wish_repository.dart';
+import 'features/wishlist/state/wishlist_notifier.dart';
+
+/// R19: the composition root — the ONLY file that names Http… / Fake…
+/// classes. Read top-down: storage → ApiClient → repositories → notifiers → App.
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  if (!Env.useFakes && Env.collectionHost.isEmpty) {
-    throw StateError(
-      'COLLECTION_HOST is empty. Run with --dart-define-from-file=env/dev.json or USE_FAKES=true.',
-    );
+  // ---- storage (R20: settings read BEFORE runApp → no theme flash)
+  final settings = await SettingsNotifier.load(SharedPreferencesAsync());
+  final store = SecureStore();
+  final signedIn = await store.readToken() != null;
+
+  // ---- data layer: USE_FAKES=true → no network at all (defence machine)
+  final ProductRepository products;
+  final WishRepository wishes;
+  final AuthRepository auth;
+  if (Env.useFakes) {
+    products = FakeProductRepository(delay: const Duration(milliseconds: 400));
+    wishes = FakeWishRepository(delay: const Duration(milliseconds: 400));
+    auth = FakeAuthRepository(store, delay: const Duration(milliseconds: 600));
+  } else {
+    // one ApiClient per host; both add the Bearer token from secure storage
+    final catalogueApi = ApiClient(null, host: Env.catalogueHost, store: store);
+    final wishApi = ApiClient(null, host: Env.host, store: store);
+    products = HttpProductRepository(catalogueApi, FileProductCache());
+    wishes = HttpWishRepository(wishApi, basePath: Env.mockPath);
+    auth = HttpAuthRepository(catalogueApi);
   }
 
-  final TokenStore tokens = Env.useFakes ? InMemoryTokenStore() : SecureTokenStore();
-  final AuthRepository auth = FakeAuthRepository(tokens); // real sign-in route not wired yet
-  final CountryRepository countries = Env.useFakes
-      ? FakeCountryRepository()
-      : HttpCountryRepository(ApiClient(host: Env.catalogueHost, tokens: tokens));
-  final TripRepository trips = Env.useFakes
-      ? FakeTripRepository()
-      : HttpTripRepository(ApiClient(host: Env.collectionHost, tokens: tokens));
-  final bool signedIn = (await tokens.read()) != null;
-
-  runApp(
-    TravelPlannerApp(
-      initiallySignedIn: signedIn,
-      auth: auth,
-      countries: countries,
-      tripRepository: trips,
-    ),
-  );
+  runApp(MultiProvider(
+    providers: [
+      ChangeNotifierProvider.value(value: settings),
+      ChangeNotifierProvider(
+          create: (_) => AuthNotifier(auth, signedIn: signedIn)),
+      ChangeNotifierProvider(
+          create: (_) => CatalogueNotifier(products,
+              category: settings.defaultCategory)),
+      ChangeNotifierProvider(create: (_) => WishlistNotifier(wishes)),
+    ],
+    child: App(signedIn: signedIn),
+  ));
 }

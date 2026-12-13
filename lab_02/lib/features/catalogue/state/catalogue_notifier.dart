@@ -1,51 +1,90 @@
+import 'dart:developer';
+
 import 'package:flutter/foundation.dart';
-import 'package:travel_planner/core/api/api_exception.dart';
-import 'package:travel_planner/features/catalogue/models/country.dart';
-import 'package:travel_planner/features/catalogue/repositories/country_repository.dart';
-import 'package:travel_planner/shared/state/list_state.dart';
 
-/// Owns loading / error / data for the catalogue (R17).
-/// No BuildContext, Navigator or SnackBar in here.
-final class CatalogueNotifier extends ChangeNotifier {
-  CatalogueNotifier(this._repository);
+import '../../../core/api/api_exception.dart';
+import '../data/product_repository.dart';
+import '../models/product.dart';
 
-  final CountryRepository _repository;
-  ListState<Country> _state = const ListLoading<Country>();
+/// R17: one ChangeNotifier for the catalogue. Owns loading / error / items.
+/// Gets its repository through the constructor; knows nothing about
+/// BuildContext, mounted, SnackBar or Navigator.
+class CatalogueNotifier extends ChangeNotifier {
+  CatalogueNotifier(this._repo, {String? category}) : _category = category;
+
+  final ProductRepository _repo;
+
+  List<Product> _items = const [];
+  ApiException? _error;
+  bool _loading = false;
+  bool _fromCache = false;
+  DateTime? _savedAt;
+  String _query = '';
+  String? _category;
+
+  /// Every load gets a ticket; an answer to an older ticket is ignored
+  /// (the user typed again while the previous search was in flight).
+  int _ticket = 0;
   bool _disposed = false;
 
-  /// Bumped on every load: a reply to an older request is ignored (R12).
-  int _generation = 0;
+  List<Product> get items => _items;
+  ApiException? get error => _error;
+  bool get loading => _loading;
+  bool get fromCache => _fromCache;
+  DateTime? get savedAt => _savedAt;
+  String get query => _query;
+  String? get category => _category;
 
-  ListState<Country> get state => _state;
-
-  Future<void> load(String query) async {
-    final generation = ++_generation;
-    _state = const ListLoading<Country>();
-    _emit();
-
-    final next = await _fetch(query);
-    if (generation != _generation) return;
-    _state = next;
-    _emit();
-  }
-
-  Future<ListState<Country>> _fetch(String query) async {
+  Future<void> load() async {
+    final ticket = ++_ticket;
+    _loading = true;
+    _error = null;
+    notifyListeners();
     try {
-      final items = await _repository.search(query);
-      return items.isEmpty ? const ListEmpty<Country>() : ListLoaded<Country>(items);
-    } on ApiException catch (e) {
-      return ListFailed<Country>(e);
+      final result = await _repo.search(query: _query, category: _category);
+      if (ticket != _ticket) return; // a newer search already started
+      _items = result.items;
+      _fromCache = result.fromCache;
+      _savedAt = result.savedAt;
+    } on ApiException catch (e, st) {
+      if (ticket != _ticket) return;
+      _error = e;
+      log('catalogue load failed', name: 'catalogue', error: e, stackTrace: st);
+    } finally {
+      if (ticket == _ticket) {
+        _loading = false;
+        notifyListeners();
+      }
     }
   }
 
-  void _emit() {
-    if (!_disposed) notifyListeners();
+  /// Called after the debounce / on Done. Same text → no new request.
+  Future<void> search(String text) async {
+    final q = text.trim();
+    if (q == _query && _items.isNotEmpty) return;
+    _query = q;
+    await load();
+  }
+
+  Future<void> setCategory(String? value) async {
+    if (value == _category && _query.isEmpty) return;
+    _category = value;
+    _query = '';
+    await load();
+  }
+
+  /// The detail screen refreshes one product. The screen itself checks
+  /// `mounted` before using the answer (R12).
+  Future<Product> fetchProduct(int id) => _repo.getById(id);
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
   }
 
   @override
   void dispose() {
     _disposed = true;
-    _generation++;
     super.dispose();
   }
 }
