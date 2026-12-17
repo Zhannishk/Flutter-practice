@@ -1,0 +1,6 @@
+# Copy to android/key.properties (gitignored) and fill in YOUR passwords.
+# Never commit the real file.
+storePassword=<the password you typed in keytool>
+keyPassword=<the same password>
+keyAlias=upload
+storeFile=/Users/<your-mac-username>/wishly-keystore.jks
